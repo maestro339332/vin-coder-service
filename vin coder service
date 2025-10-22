@@ -1,0 +1,72 @@
+{
+  "name": "vin-decoder-service",
+  "version": "1.0.0",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "node-fetch": "^2.6.7"
+  }
+}
+// server.js
+const express = require('express');
+const fetch = require('node-fetch');
+const app = express();
+app.use(express.json());
+
+const API_NINJAS_KEY = process.env.API_NINJAS_KEY || '';
+
+function normalizeVin(v) {
+  if (!v) return v;
+  return v.toString().toUpperCase().replace(/[^A-Z0-9]/g,'');
+}
+
+async function callNHTSA(vin) {
+  const url = `https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValuesExtended/${vin}?format=json`;
+  const r = await fetch(url);
+  if (!r.ok) return null;
+  return r.json();
+}
+
+async function callApiNinjas(vin) {
+  if (!API_NINJAS_KEY) return null;
+  const url = `https://api.api-ninjas.com/v1/vinlookup?vin=${vin}`;
+  const r = await fetch(url, {
+    method: 'GET',
+    headers: { 'X-Api-Key': API_NINJAS_KEY }
+  });
+  if (!r.ok) return null;
+  return r.json();
+}
+
+function aggregate(nhtsa, ninjas) {
+  return {
+    manufacturer: (nhtsa?.Results?.[0]?.Manufacturer) || (ninjas?.make) || null,
+    model: (nhtsa?.Results?.[0]?.Model) || (ninjas?.model) || null,
+    year: (nhtsa?.Results?.[0]?.ModelYear) || (ninjas?.year) || null,
+    fuel: (nhtsa?.Results?.[0]?.FuelTypePrimary) || (ninjas?.fuel_type) || null,
+    body: (nhtsa?.Results?.[0]?.BodyClass) || (ninjas?.body_type) || null,
+    additional: { nhtsa, api_ninjas: ninjas }
+  };
+}
+
+app.post('/decode', async (req, res) => {
+  try {
+    let { vin } = req.body;
+    if (!vin) return res.status(400).json({ error: 'VIN not provided' });
+    vin = normalizeVin(vin);
+    if (vin.length !== 17) return res.status(400).json({ error: 'VIN must be 17 characters', vin });
+
+    const [nhtsaRes, ninjasRes] = await Promise.all([callNHTSA(vin), callApiNinjas(vin)]);
+    const data = aggregate(nhtsaRes, ninjasRes);
+    return res.json({ success: true, vin, data });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'server error', details: String(e) });
+  }
+});
+
+const port = process.env.PORT || 3000;
+app.listen(port, ()=> console.log('VIN decode service listening on', port));

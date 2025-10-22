@@ -1,1 +1,0 @@
-# vin-coder-service
